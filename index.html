@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PublicVCons — viewer</title>
+<style>
+  :root { --fg:#1a1a1a; --mut:#666; --line:#e3e3e3; --acc:#0b5; --bg:#fff;
+          --panel:#f7f7f8; }
+  * { box-sizing:border-box }
+  body { margin:0; font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",
+         Roboto,Helvetica,Arial,sans-serif; color:var(--fg); background:var(--bg) }
+  header { border-bottom:1px solid var(--line); padding:14px 20px;
+           display:flex; gap:14px; align-items:baseline; flex-wrap:wrap }
+  header b { font-size:17px }
+  header .id { color:var(--mut); font:12px ui-monospace,Menlo,monospace }
+  main { max-width:1080px; margin:0 auto; padding:20px }
+  h2 { font-size:14px; text-transform:uppercase; letter-spacing:.05em;
+       color:var(--mut); margin:28px 0 10px; border-bottom:1px solid var(--line);
+       padding-bottom:6px }
+  .grid { display:grid; grid-template-columns:1fr 320px; gap:28px }
+  @media (max-width:860px){ .grid{ grid-template-columns:1fr } }
+  .player { width:100%; aspect-ratio:4/3; border:1px solid var(--line);
+            border-radius:8px; background:#000 }
+  .chips span { display:inline-block; background:var(--panel);
+            border:1px solid var(--line); border-radius:999px;
+            padding:2px 10px; margin:0 6px 6px 0; font-size:13px }
+  .seg { display:flex; gap:12px; padding:6px 0; border-bottom:1px solid #f0f0f0 }
+  .seg time { flex:0 0 64px; color:var(--acc); cursor:pointer;
+              font:12px ui-monospace,Menlo,monospace; text-align:right }
+  .seg time:hover { text-decoration:underline }
+  .seg .spk { flex:0 0 92px; color:var(--mut); font-size:12px; padding-top:1px }
+  .panel { background:var(--panel); border:1px solid var(--line);
+           border-radius:8px; padding:14px }
+  .panel.lb { border-color:#bdd; background:#f2fbfb }
+  .kv { font-size:13px; margin:4px 0 } .kv b{ color:var(--mut);
+           font-weight:600; display:inline-block; min-width:120px }
+  a { color:#06c; text-decoration:none } a:hover{ text-decoration:underline }
+  table.life { width:100%; border-collapse:collapse; font-size:13px }
+  table.life td,table.life th { text-align:left; padding:5px 8px;
+           border-bottom:1px solid var(--line) }
+  code { font:12px ui-monospace,Menlo,monospace; background:var(--panel);
+           padding:1px 5px; border-radius:4px; word-break:break-all }
+  .bar { background:var(--panel); border:1px solid var(--line);
+          border-radius:8px; padding:10px 12px; font-size:13px; margin-bottom:6px }
+  .bar input { width:520px; max-width:60vw; font:12px ui-monospace,monospace;
+          padding:4px 6px; border:1px solid var(--line); border-radius:4px }
+  .err { color:#b00; padding:20px }
+  .mut { color:var(--mut) } .ok{ color:var(--acc); font-weight:600 }
+  footer { color:var(--mut); font-size:12px; padding:30px 20px; text-align:center }
+</style>
+</head>
+<body>
+<header>
+  <b>PublicVCons</b>
+  <span class="mut">verifiable transparency archive</span>
+  <span class="id" id="uuid"></span>
+</header>
+<main id="app">
+  <div class="bar">
+    corpus base
+    <input id="base" spellcheck="false">
+    <button id="reload">load</button>
+    <span class="mut" id="hint"></span>
+  </div>
+  <div id="body"></div>
+</main>
+<footer>
+  vcon JSON is the source of truth. This page is a read-only view.
+</footer>
+<script>
+const DEFAULT_BASE = "https://raw.githubusercontent.com/publicvcons/vcons/main/";
+const REPO_TREE = "https://github.com/publicvcons/vcons/tree/main/";
+const qs = new URLSearchParams(location.search);
+const vconPath = (qs.get("vcon") ||
+  "2010/05/25/ia_gov_house/4c724522-adfa-4275-9633-a66ec3157c5e")
+  .replace(/^\/+|\/+$/g,"");
+const base = (qs.get("base") || DEFAULT_BASE).replace(/\/?$/,"/");
+document.getElementById("base").value = base;
+document.getElementById("hint").textContent =
+  "?vcon=" + vconPath + "  — override base for local drive testing";
+document.getElementById("reload").onclick = () => {
+  const b = document.getElementById("base").value.trim();
+  qs.set("base", b); location.search = qs.toString();
+};
+
+const esc = s => String(s??"").replace(/[&<>]/g,
+  c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const fmt = s => { s=Math.max(0,Math.floor(s));
+  const h=(s/3600|0), m=((s%3600)/60|0), x=s%60;
+  return (h?h+":":"")+String(m).padStart(h?2:1,"0")+":"+
+         String(x).padStart(2,"0"); };
+
+function archiveId(lb){
+  const src = lb && lb.source || {};
+  return src.archive_identifier ||
+    (src.source_url||"").split("/details/")[1] || null;
+}
+
+let player = { id:null, set(sec){
+  if(!this.id) return;
+  const f = document.getElementById("avplayer");
+  f.src = `https://archive.org/embed/${this.id}?start=${Math.floor(sec)}`;
+}};
+
+async function main(){
+  const body = document.getElementById("body");
+  let vcon;
+  try {
+    const r = await fetch(base + vconPath + "/vcon.json");
+    if(!r.ok) throw new Error("HTTP "+r.status+" fetching vcon.json");
+    vcon = await r.json();
+  } catch(e){
+    body.innerHTML = `<div class="err">Could not load vcon:<br><code>${
+      esc(e.message)}</code><br><br>Base tried: <code>${esc(base+vconPath)
+      }</code><br>If testing the local drive, set base to a served path
+      that contains this vcon directory.</div>`;
+    return;
+  }
+  document.getElementById("uuid").textContent = vcon.uuid || "";
+
+  const lb = (vcon.attachments||[]).find(a=>a.type==="lawful_basis");
+  const lbb = lb && lb.body || {};
+  const tr = (vcon.analysis||[]).find(a=>a.type==="transcript");
+  const an = (vcon.analysis||[]).find(a=>a.type==="summary");
+  const segs = tr && tr.body && tr.body.segments || [];
+  const aid = archiveId(lbb);
+  player.id = aid;
+
+  const partyName = i => (vcon.parties&&vcon.parties[i]&&
+       vcon.parties[i].name) || ("Party "+i);
+  const spkLabel = {};
+  (vcon.parties||[]).forEach((p,i)=>{
+    const dl = p.meta && p.meta.diarization_label;
+    if(dl) spkLabel[dl] = p.name;
+  });
+
+  const stages = ["imported","normalized","transcribed","analyzed",
+                  "published"];
+  const lifeRows = stages.map((s,i)=>{
+    const n = String(i+1).padStart(2,"0");
+    const f = `${n}_${s}.scitt.json`;
+    return `<tr><td>${i+1}</td><td>${s}</td>
+      <td><a href="${REPO_TREE}${vconPath}/scitt/${f}"
+      target="_blank">${f}</a></td></tr>`;
+  }).join("");
+
+  const ent = lbb && an && an.body && an.body.entities || {};
+  const entBlock = Object.entries(an&&an.body&&an.body.entities||{})
+    .filter(([,v])=>v&&v.length)
+    .map(([k,v])=>`<div class="kv"><b>${esc(k)}</b>${
+      v.map(esc).join(", ")}</div>`).join("") || "<span class=mut>none</span>";
+
+  body.innerHTML = `
+    <h1 style="font-size:22px;margin:8px 0 2px">${esc(vcon.subject||"(untitled vcon)")}</h1>
+    <div class="mut" style="margin-bottom:10px">
+      created ${esc(vcon.created_at)} ·
+      ${segs.length} transcript segments ·
+      ${(vcon.parties||[]).length} parties ·
+      vcon ${esc(vcon.vcon)}</div>
+
+    <div class="grid">
+      <div>
+        <h2>Source recording</h2>
+        ${aid ? `<iframe id="avplayer" class="player"
+            src="https://archive.org/embed/${aid}"
+            allowfullscreen></iframe>
+          <div class="mut" style="margin-top:6px">Original:
+            <a target="_blank" href="${esc(lbb.source&&lbb.source.source_url||'#')}">${
+            esc(lbb.source&&lbb.source.source_url||'')}</a> ·
+            click a transcript timestamp to seek</div>`
+          : `<div class=panel>No embeddable source; original at
+            <a target="_blank" href="${esc(lbb.source&&lbb.source.source_url||'#')}">link</a></div>`}
+
+        <h2>Transcript</h2>
+        <div id="tx"></div>
+
+        <h2>Analysis <span class="mut" style="text-transform:none">
+          (${esc((an&&an.product)||'local model')})</span></h2>
+        <div class="panel">
+          <div class="kv"><b>Neutral summary</b></div>
+          <div>${esc(an&&an.body&&an.body.neutral_editorial_summary||'—')}</div>
+          <div class="kv" style="margin-top:10px"><b>Summary</b></div>
+          <div>${esc(an&&an.body&&an.body.summary||'—')}</div>
+          <div class="kv" style="margin-top:10px"><b>Topics</b></div>
+          <div class="chips">${(an&&an.body&&an.body.topics||[])
+            .map(t=>`<span>${esc(t)}</span>`).join("")||'<span class=mut>none</span>'}</div>
+          <div class="kv" style="margin-top:10px"><b>Entities</b></div>
+          ${entBlock}
+          ${(an&&an.body&&an.body.bill_references||[]).length?
+            `<div class="kv" style="margin-top:10px"><b>Bills</b>${
+            an.body.bill_references.map(esc).join(", ")}</div>`:""}
+        </div>
+      </div>
+
+      <div>
+        <h2>Lawful basis</h2>
+        <div class="panel lb">
+          <div class="kv"><b>Basis</b><span class="ok">${
+            esc(lbb.lawful_basis||'MISSING')}</span></div>
+          <div class="kv"><b>Purposes</b>${
+            (lbb.purpose_grants||[]).map(esc).join(", ")}</div>
+          <div class="kv"><b>Expiration</b>${
+            lbb.expiration==null?"none (permanent)":esc(lbb.expiration)}</div>
+          <div class="kv"><b>Terms</b><a target="_blank"
+            href="${esc(lbb.terms_of_service)}">${esc(lbb.terms_of_service)}</a></div>
+          <div class="kv"><b>Registry</b><a target="_blank"
+            href="${esc(lbb.registry)}">${esc(lbb.registry)}</a></div>
+          <div class="kv" style="margin-top:8px">${esc(lbb.justification||'')}</div>
+        </div>
+
+        <h2>Lifecycle (SCITT)</h2>
+        <div class="panel">
+          <table class="life"><tr><th>#</th><th>stage</th>
+            <th>receipt</th></tr>${lifeRows}</table>
+          <div class="mut" style="margin-top:8px">ed25519-signed; verify with
+          <code>scitt_sign.py verify</code>. Public key:
+          <a target="_blank" href="${base}.well-known/scitt-pubkey.json">scitt-pubkey.json</a></div>
+        </div>
+
+        <h2>Parties</h2>
+        <div class="panel">${(vcon.parties||[]).map(p=>
+          `<div class="kv"><b>${esc(p.name)}</b>${esc(p.role||'')}${
+           p.meta&&p.meta.identified===false?
+           ' <span class=mut>(unidentified)</span>':''}</div>`).join("")}</div>
+      </div>
+    </div>`;
+
+  // transcript: group consecutive same-speaker segments
+  const tx = document.getElementById("tx");
+  let html="", cur=null, buf=[], t0=0;
+  const flush = () => { if(!buf.length) return;
+    const name = spkLabel[cur] || cur;
+    html += `<div class="seg"><time data-t="${t0}">${fmt(t0)}</time>
+      <span class="spk">${esc(name)}</span><span>${esc(buf.join(" "))}</span></div>`;
+    buf=[]; };
+  for(const s of segs){
+    if(s.speaker!==cur){ flush(); cur=s.speaker; t0=s.start; }
+    buf.push(s.text);
+  }
+  flush();
+  tx.innerHTML = html || "<span class=mut>no transcript</span>";
+  tx.addEventListener("click", e=>{
+    const t=e.target.closest("time"); if(!t) return;
+    player.set(+t.dataset.t);
+    window.scrollTo({top:0,behavior:"smooth"});
+  });
+}
+main();
+</script>
+</body>
+</html>
