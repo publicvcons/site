@@ -91,8 +91,13 @@ const fmt = s => { s=Math.max(0,Math.floor(s));
   return (h?h+":":"")+String(m).padStart(h?2:1,"0")+":"+
          String(x).padStart(2,"0"); };
 
-function archiveId(lb){
-  const src = lb && lb.source || {};
+function lbSource(lbb){
+  // provenance lives under the IETF extension's metadata block
+  return (lbb && lbb.metadata && lbb.metadata.source) ||
+         (lbb && lbb.source) || {};
+}
+function archiveId(lbb){
+  const src = lbSource(lbb);
   return src.archive_identifier ||
     (src.source_url||"").split("/details/")[1] || null;
 }
@@ -119,8 +124,14 @@ async function main(){
   }
   document.getElementById("uuid").textContent = vcon.uuid || "";
 
-  const lb = (vcon.attachments||[]).find(a=>a.type==="lawful_basis");
+  // IETF lawful-basis extension attachments use purpose:"lawful_basis";
+  // fall back to legacy type:"lawful_basis".
+  const lb = (vcon.attachments||[]).find(
+    a => a.purpose==="lawful_basis" || a.type==="lawful_basis");
   const lbb = lb && lb.body || {};
+  const lbsrc = lbSource(lbb);
+  const regUrl = (lbb.registry && typeof lbb.registry==="object")
+    ? lbb.registry.url : (lbb.registry || "");
   const tr = (vcon.analysis||[]).find(a=>a.type==="transcript");
   const an = (vcon.analysis||[]).find(a=>a.type==="summary");
   const segs = tr && tr.body && tr.body.segments || [];
@@ -166,11 +177,11 @@ async function main(){
             src="https://archive.org/embed/${aid}"
             allowfullscreen></iframe>
           <div class="mut" style="margin-top:6px">Original:
-            <a target="_blank" href="${esc(lbb.source&&lbb.source.source_url||'#')}">${
-            esc(lbb.source&&lbb.source.source_url||'')}</a> ·
+            <a target="_blank" href="${esc(lbsrc.source_url||'#')}">${
+            esc(lbsrc.source_url||'')}</a> ·
             click a transcript timestamp to seek</div>`
           : `<div class=panel>No embeddable source; original at
-            <a target="_blank" href="${esc(lbb.source&&lbb.source.source_url||'#')}">link</a></div>`}
+            <a target="_blank" href="${esc(lbsrc.source_url||'#')}">link</a></div>`}
 
         <h2>Transcript</h2>
         <div id="tx"></div>
@@ -199,14 +210,19 @@ async function main(){
           <div class="kv"><b>Basis</b><span class="ok">${
             esc(lbb.lawful_basis||'MISSING')}</span></div>
           <div class="kv"><b>Purposes</b>${
-            (lbb.purpose_grants||[]).map(esc).join(", ")}</div>
+            (lbb.purpose_grants||[]).map(g =>
+              (typeof g==="string" ? g
+               : esc(g.purpose) + (g.granted===false?" ✗":""))
+            ).join(", ")}</div>
           <div class="kv"><b>Expiration</b>${
             lbb.expiration==null?"none (permanent)":esc(lbb.expiration)}</div>
           <div class="kv"><b>Terms</b><a target="_blank"
             href="${esc(lbb.terms_of_service)}">${esc(lbb.terms_of_service)}</a></div>
           <div class="kv"><b>Registry</b><a target="_blank"
-            href="${esc(lbb.registry)}">${esc(lbb.registry)}</a></div>
-          <div class="kv" style="margin-top:8px">${esc(lbb.justification||'')}</div>
+            href="${esc(regUrl)}">${esc(regUrl)}</a></div>
+          <div class="kv" style="margin-top:8px">${
+            esc((lbb.metadata&&lbb.metadata.justification)||
+                lbb.justification||'')}</div>
         </div>
 
         <h2>Lifecycle (SCITT)</h2>
