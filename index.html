@@ -47,12 +47,28 @@
           padding:4px 6px; border:1px solid var(--line); border-radius:4px }
   .err { color:#b00; padding:20px }
   .mut { color:var(--mut) } .ok{ color:var(--acc); font-weight:600 }
+  .bad { color:#b00; font-weight:600 }
   footer { color:var(--mut); font-size:12px; padding:30px 20px; text-align:center }
+  header b { cursor:pointer }
+  .feeditem { display:block; padding:14px 0; border-bottom:1px solid var(--line);
+              color:inherit }
+  .feeditem:hover { text-decoration:none; background:#fafafa }
+  .feeditem h3 { margin:0 0 4px; font-size:16px; color:#06c }
+  .feeditem .meta { color:var(--mut); font-size:13px }
+  .colbar span { display:inline-block; border:1px solid var(--line);
+              border-radius:999px; padding:3px 11px; margin:0 6px 8px 0;
+              font-size:13px; cursor:pointer; background:var(--panel) }
+  .colbar span.on { background:var(--acc); color:#fff; border-color:var(--acc) }
+  button.verify { font:13px inherit; padding:6px 12px; cursor:pointer;
+              border:1px solid var(--acc); background:#fff; color:var(--acc);
+              border-radius:6px; margin-top:8px }
+  button.verify[disabled] { opacity:.6; cursor:default }
+  .vrow { font:12px ui-monospace,Menlo,monospace; margin:3px 0 }
 </style>
 </head>
 <body>
 <header>
-  <b>PublicVCons</b>
+  <b id="home">PublicVCons</b>
   <span class="mut">verifiable transparency archive</span>
   <span class="id" id="uuid"></span>
 </header>
@@ -68,17 +84,20 @@
 <footer>
   vcon JSON is the source of truth. This page is a read-only view.
 </footer>
-<script>
+<script type="module">
+import { verifyChain } from "./scitt-verify.js";
 const DEFAULT_BASE = "https://raw.githubusercontent.com/publicvcons/vcons/main/";
 const REPO_TREE = "https://github.com/publicvcons/vcons/tree/main/";
 const qs = new URLSearchParams(location.search);
-const vconPath = (qs.get("vcon") ||
-  "2010/05/25/ia_gov_house/4c724522-adfa-4275-9633-a66ec3157c5e")
-  .replace(/^\/+|\/+$/g,"");
+const vconPath = (qs.get("vcon") || "").replace(/^\/+|\/+$/g,"");
 const base = (qs.get("base") || DEFAULT_BASE).replace(/\/?$/,"/");
+document.getElementById("home").onclick = () => {
+  const b = qs.get("base");
+  location.search = b ? "base="+encodeURIComponent(b) : "";
+};
 document.getElementById("base").value = base;
 document.getElementById("hint").textContent =
-  "?vcon=" + vconPath + "  — override base for local drive testing";
+  vconPath ? ("?vcon=" + vconPath) : "corpus home — override base for local drive";
 document.getElementById("reload").onclick = () => {
   const b = document.getElementById("base").value.trim();
   qs.set("base", b); location.search = qs.toString();
@@ -108,7 +127,72 @@ let player = { id:null, set(sec){
   f.src = `https://archive.org/embed/${this.id}?start=${Math.floor(sec)}`;
 }};
 
-async function main(){
+async function home(){
+  const body = document.getElementById("body");
+  let idx;
+  try {
+    const r = await fetch(base + "index.json");
+    if(!r.ok) throw new Error("HTTP "+r.status+" fetching index.json");
+    idx = await r.json();
+  } catch(e){
+    body.innerHTML = `<div class="err">Could not load corpus index:
+      <br><code>${esc(e.message)}</code><br><br>Tried <code>${
+      esc(base)}index.json</code>. Generate it with
+      <code>conserver/pipeline/build_index.py</code>.</div>`;
+    return;
+  }
+  const col = qs.get("collection");           // e.g. "source:ia_gov_house"
+  let vcons = idx.vcons;
+  if(col){
+    const [kind,val] = col.split(":");
+    const map = (idx.collections||{})["by_"+kind]||{};
+    const ids = new Set(map[val]||[]);
+    vcons = vcons.filter(v=>ids.has(v.uuid));
+  }
+  const chip = (kind,val,n) => {
+    const c = `${kind}:${val}`;
+    const q = new URLSearchParams(qs);
+    q.set("collection", c);
+    return `<span class="${col===c?'on':''}"
+      onclick="location.search='${q.toString()}'">${esc(val)} (${n})</span>`;
+  };
+  const cols = idx.collections||{};
+  const srcChips = Object.entries(cols.by_source||{})
+    .map(([k,v])=>chip("source",k,v.length)).join("");
+  const yrChips = Object.entries(cols.by_year||{})
+    .map(([k,v])=>chip("year",k,v.length)).join("");
+  const qclear = new URLSearchParams(qs); qclear.delete("collection");
+
+  body.innerHTML = `
+    <h1 style="font-size:22px;margin:8px 0 4px">US federal conversations
+      <span class="mut" style="font-size:15px">— ${idx.count} vCon${
+      idx.count===1?'':'s'}, verifiable</span></h1>
+    <h2>Collections</h2>
+    <div class="colbar">
+      <span class="${!col?'on':''}"
+        onclick="location.search='${qclear.toString()}'">all</span>
+      ${srcChips}${yrChips}
+    </div>
+    <h2>${col?esc(col):'Most recent'}</h2>
+    <div id="feed">${
+      vcons.length? vcons.map(v=>{
+        const q = new URLSearchParams(qs);
+        q.set("vcon", v.path); q.delete("collection");
+        return `<a class="feeditem" href="?${q.toString()}">
+          <h3>${esc(v.subject||v.uuid)}</h3>
+          <div class="meta">${esc(v.created_at)} ·
+            ${esc(v.source)} · ${v.segments} segments ·
+            ${v.parties} parties · lawful_basis
+            <b>${esc(v.lawful_basis||'—')}</b>
+            ${v.has_receipts?' · <span class="ok">SCITT receipts</span>':''}
+          </div>
+          <div class="mut" style="margin-top:4px">${
+            esc(v.neutral_editorial_summary||'')}</div></a>`;
+      }).join("") : '<div class="mut">no vCons match</div>'}
+    </div>`;
+}
+
+async function detail(){
   const body = document.getElementById("body");
   let vcon;
   try {
@@ -229,9 +313,12 @@ async function main(){
         <div class="panel">
           <table class="life"><tr><th>#</th><th>stage</th>
             <th>receipt</th></tr>${lifeRows}</table>
-          <div class="mut" style="margin-top:8px">ed25519-signed; verify with
-          <code>scitt_sign.py verify</code>. Public key:
-          <a target="_blank" href="${base}.well-known/scitt-pubkey.json">scitt-pubkey.json</a></div>
+          <div class="mut" style="margin-top:8px">ed25519-signed +
+          transparency receipts. Public keys:
+          <a target="_blank" href="${base}.well-known/scitt-pubkey.json">issuer</a>,
+          <a target="_blank" href="${base}.well-known/scitt-transparency-configuration.json">service</a></div>
+          <button class="verify" id="vbtn">Verify chain in your browser</button>
+          <div id="vout"></div>
         </div>
 
         <h2>Parties</h2>
@@ -261,8 +348,41 @@ async function main(){
     player.set(+t.dataset.t);
     window.scrollTo({top:0,behavior:"smooth"});
   });
+
+  // in-browser SCITT verification (no server; Web Crypto Ed25519)
+  document.getElementById("vbtn").onclick = async (ev) => {
+    const btn = ev.target, out = document.getElementById("vout");
+    btn.disabled = true; out.innerHTML =
+      '<div class="mut vrow">fetching statements + receipts…</div>';
+    try {
+      const pairs = [];
+      for(let i=0;i<stages.length;i++){
+        const n = String(i+1).padStart(2,"0"),
+              st = `${n}_${stages[i]}`;
+        const [s,rc] = await Promise.all([
+          fetch(`${base}${vconPath}/scitt/${st}.scitt.json`)
+            .then(r=>r.json()),
+          fetch(`${base}${vconPath}/scitt/${st}.scitt-receipt.json`)
+            .then(r=>r.json()),
+        ]);
+        pairs.push({statement:s, receipt:rc});
+      }
+      const {ok,results} = await verifyChain(pairs);
+      out.innerHTML = results.map(r=>
+        `<div class="vrow ${r.ok?'ok':'bad'}">${
+          r.ok?'✓':'✗'} ${esc(r.stage||'?')}${
+          r.error?(' — '+esc(r.error)):''}</div>`).join("")
+        + `<div class="vrow ${ok?'ok':'bad'}" style="margin-top:6px">${
+          ok?'CHAIN VERIFIED — issuer signature, Merkle inclusion proof, and service countersignature all check out, in this browser.'
+            :'CHAIN FAILED VERIFICATION.'}</div>`;
+    } catch(e){
+      out.innerHTML = `<div class="vrow bad">verify error: ${
+        esc(e.message)}</div>`;
+    } finally { btn.disabled = false; }
+  };
 }
-main();
+
+(vconPath ? detail() : home());
 </script>
 </body>
 </html>
